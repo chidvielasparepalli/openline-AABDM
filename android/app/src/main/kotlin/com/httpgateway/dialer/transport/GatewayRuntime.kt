@@ -12,12 +12,13 @@ import com.httpgateway.dialer.config.GatewayConfigStore
 import com.httpgateway.dialer.telecom.CallCommandController
 import com.httpgateway.dialer.telecom.CallRegistry
 import com.httpgateway.protocol.CommandParseResult
+import com.httpgateway.protocol.CommandAction
 import com.httpgateway.protocol.GatewayCommand
 import com.httpgateway.protocol.GatewayCommandParser
 import com.httpgateway.protocol.GatewayEvent
 import com.httpgateway.protocol.GatewayProtocol
 import java.time.Instant
-import java.util.ArrayDeque
+import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -28,7 +29,7 @@ object GatewayRuntime {
     private const val HEALTH_INTERVAL_SECONDS = 60L
 
     private val lock = Any()
-    private val pendingEvents = ArrayDeque<String>()
+    private val pendingEvents = LinkedHashMap<String, String>()
     private val reconnectHandler = Handler(Looper.getMainLooper())
 
     private var appContext: Context? = null
@@ -174,14 +175,24 @@ object GatewayRuntime {
             object : GatewayTransport.Listener {
                 override fun onOpen() {
                     synchronized(lock) {
+                        if (transport !== newTransport) return
                         connected = true
                         reconnectAttempt = 0
+                        flushPendingEvents()
                     }
-                    flushPendingEvents()
+                    reconnectHandler.post {
+                        CallRegistry.snapshot().forEach { emitCallState(it.callId, it.call) }
+                    }
                     reportHealthSoon()
                 }
 
                 override fun onMessage(text: String) {
+                    if (synchronized(lock) { transport !== newTransport }) return
+                    val message = runCatching { JSONObject(text) }.getOrNull() ?: return
+                    if (message.optString("type") == "event.ack") {
+                        synchronized(lock) { pendingEvents.remove(message.optString("eventId")) }
+                        return
+                    }
                     when (val parsed = GatewayCommandParser.parse(text)) {
                         is CommandParseResult.Success -> execute(parsed.command)
                         is CommandParseResult.Error -> Unit
@@ -189,13 +200,19 @@ object GatewayRuntime {
                 }
 
                 override fun onClosed() {
-                    synchronized(lock) { connected = false }
-                    scheduleReconnect()
+                    retryConnection()
                 }
 
                 override fun onFailure() {
-                    synchronized(lock) { connected = false }
-                    scheduleReconnect()
+                    retryConnection()
+                }
+
+                private fun retryConnection() {
+                    synchronized(lock) {
+                        if (transport !== newTransport) return
+                        connected = false
+                        scheduleReconnect(newTransport)
+                    }
                 }
             },
         )
@@ -212,7 +229,11 @@ object GatewayRuntime {
         commandController.handle(command) { result ->
             emit(
                 callId = command.callId,
-                event = if (result.ok) "command.completed" else "call.failed",
+                event = when {
+                    result.ok -> "command.completed"
+                    command.action == CommandAction.DIAL -> "call.failed"
+                    else -> "command.failed"
+                },
                 payload = buildMap {
                     put("commandId", command.commandId)
                     put("action", command.action.wireName)
@@ -223,9 +244,10 @@ object GatewayRuntime {
     }
 
     private fun emit(callId: String, event: String, payload: Map<String, String>) {
+        val eventId = "evt_${UUID.randomUUID()}"
         val encoded = GatewayProtocol.encodeEvent(
             GatewayEvent(
-                eventId = "evt_${UUID.randomUUID()}",
+                eventId = eventId,
                 callId = callId,
                 event = event,
                 timestamp = Instant.now().toString(),
@@ -234,24 +256,20 @@ object GatewayRuntime {
         )
 
         synchronized(lock) {
-            if (connected && transport?.send(encoded) == true) return
-            while (pendingEvents.size >= MAX_QUEUED_EVENTS) pendingEvents.removeFirst()
-            pendingEvents.addLast(encoded)
+            if (pendingEvents.size >= MAX_QUEUED_EVENTS) pendingEvents.remove(pendingEvents.keys.first())
+            pendingEvents[eventId] = encoded
+            if (connected) transport?.send(encoded)
         }
     }
 
     private fun flushPendingEvents() {
         synchronized(lock) {
             val activeTransport = transport ?: return
-            while (pendingEvents.isNotEmpty()) {
-                val next = pendingEvents.first()
-                if (!activeTransport.send(next)) return
-                pendingEvents.removeFirst()
-            }
+            for (event in pendingEvents.values) if (!activeTransport.send(event)) return
         }
     }
 
-    private fun scheduleReconnect() {
+    private fun scheduleReconnect(failedTransport: GatewayTransport) {
         val delay = synchronized(lock) {
             if (intentionallyClosed || appContext == null) return
             reconnectAttempt += 1
@@ -259,6 +277,7 @@ object GatewayRuntime {
         }
         reconnectHandler.postDelayed({
             synchronized(lock) {
+                if (transport !== failedTransport || connected) return@postDelayed
                 transport?.setListener(null)
                 transport?.close()
                 transport = null

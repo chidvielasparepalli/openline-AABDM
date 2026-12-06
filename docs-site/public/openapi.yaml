@@ -662,7 +662,7 @@ components:
 
     CallState:
       type: string
-      enum: [queued, dialing, ringing, active, held, ended, rejected, failed]
+      enum: [queued, dialing, ringing, active, held, disconnecting, ended, rejected, failed]
 
     CallDirection:
       type: string

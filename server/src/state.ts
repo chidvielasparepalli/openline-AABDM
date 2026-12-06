@@ -194,7 +194,7 @@ export class StateStore {
     this.db
       .prepare(
         `UPDATE calls SET state = ?, updated_at = ?,
-           ended_at = CASE WHEN ? THEN COALESCE(ended_at, ?) ELSE ended_at END
+           ended_at = CASE WHEN ? = 1 THEN COALESCE(ended_at, ?) ELSE ended_at END
          WHERE id = ?`,
       )
       .run(state, now, ENDED_STATES.has(state) ? 1 : 0, now, callId);
@@ -219,8 +219,8 @@ export class StateStore {
   recordEvent(deviceId: string, event: DeviceEvent): boolean {
     const result = this.db
       .prepare(
-        `INSERT OR IGNORE INTO call_events (call_id, device_id, event_id, event, payload, occurred_at, received_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO call_events (call_id, device_id, event_id, event, payload, occurred_at, received_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (device_id, event_id) DO NOTHING`,
       )
       .run(
         event.callId,
@@ -248,7 +248,8 @@ export class StateStore {
   }
 
   applyDeviceEvent(deviceId: string, event: DeviceEvent): CallRecord | undefined {
-    if (event.event === "command.ack" || event.event === "command.completed") {
+    if (event.event === "command.ack" || event.event === "command.completed" || event.event === "command.failed" ||
+        (event.event === "call.failed" && event.payload.action && event.payload.action !== "dial")) {
       return this.getCall(event.callId);
     }
 
@@ -322,7 +323,7 @@ function toCall(row: CallRow): CallRecord {
 }
 
 function eventToCallState(
-  event: Exclude<DeviceEvent["event"], "command.ack" | "command.completed">,
+  event: Exclude<DeviceEvent["event"], "command.ack" | "command.completed" | "command.failed">,
 ): CallState {
   switch (event) {
     case "call.new":
@@ -341,6 +342,7 @@ function eventToCallState(
     case "call.holding":
       return "held";
     case "call.disconnecting":
+      return "disconnecting";
     case "call.disconnected":
       return "ended";
     case "call.rejected":

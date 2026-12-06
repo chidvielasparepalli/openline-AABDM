@@ -6,6 +6,7 @@ import { AuthService } from "./auth.js";
 import { ConfigStore } from "./config.js";
 import { openDatabase, SettingsStore, type Database } from "./db.js";
 import { DeviceWebSocketHub } from "./device-channel.js";
+import { openPostgres } from "./postgres.js";
 import { DeviceEventService } from "./events.js";
 import { MediaRelay } from "./media-relay.js";
 import { StateStore } from "./state.js";
@@ -26,6 +27,7 @@ export interface GatewayServerOptions {
   docsUrl?: string;
   /** Directory of the SQLite database. Without it everything is kept in memory (tests). */
   dataDir?: string;
+  databaseUrl?: string;
 }
 
 export interface GatewayServer {
@@ -42,7 +44,7 @@ export interface GatewayServer {
 }
 
 export function createGatewayServer(options: GatewayServerOptions): GatewayServer {
-  const db = openDatabase(options.dataDir);
+  const db = options.databaseUrl ? openPostgres(options.databaseUrl) : openDatabase(options.dataDir);
   const settings = new SettingsStore(db);
   const config = new ConfigStore(settings, {
     geminiApiKey: options.geminiApiKey,

@@ -19,6 +19,7 @@ export interface WebhookDelivery {
 }
 
 export class DeviceEventService {
+  readonly listeners = new Set<() => void>();
   /** In-process observer of call updates (used by the AI assistant). */
   onCallEvent?: (call: CallRecord, event: DeviceEventName) => void;
 
@@ -40,11 +41,23 @@ export class DeviceEventService {
       throw new Error("call does not belong to authenticated device");
     }
 
-    if (!this.state.recordEvent(deviceId, event)) return; // duplicate
-    this.state.touchDevice(deviceId);
-
-    const call = this.state.applyDeviceEvent(deviceId, event);
-    if (!call || event.event === "command.ack" || event.event === "command.completed") return;
+    let call: CallRecord | undefined;
+    this.db?.exec("BEGIN");
+    try {
+      const inserted = this.state.recordEvent(deviceId, event);
+      if (inserted) {
+        this.state.touchDevice(deviceId);
+        call = this.state.applyDeviceEvent(deviceId, event);
+      }
+      this.db?.exec("COMMIT");
+      if (!inserted) return;
+    } catch (error) {
+      this.db?.exec("ROLLBACK");
+      throw error;
+    }
+    for (const notify of this.listeners) notify();
+    if (!call || event.event.startsWith("command.") ||
+        (event.event === "call.failed" && event.payload.action && event.payload.action !== "dial")) return;
     try {
       this.onCallEvent?.(call, event.event);
     } catch (error) {

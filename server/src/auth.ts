@@ -183,7 +183,7 @@ export class AuthService {
       this.recoveryFailures.push(now);
       return "invalid";
     }
-    this.db.exec("BEGIN IMMEDIATE");
+    this.db.exec("BEGIN");
     try {
       this.db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hashPassword(password), owner.id);
       this.db.prepare("DELETE FROM sessions WHERE user_id = ?").run(owner.id);
@@ -200,7 +200,7 @@ export class AuthService {
     const now = Date.now();
     this.loginFailures = this.loginFailures.filter((at) => now - at < 60_000);
     if (this.loginFailures.length >= MAX_LOGIN_FAILURES_PER_MINUTE) return "throttled";
-    const row = this.db.prepare("SELECT id, password_hash FROM users WHERE email = ?").get(email.trim()) as
+    const row = this.db.prepare("SELECT id, password_hash FROM users WHERE lower(email) = ?").get(email.trim().toLowerCase()) as
       | { id: string; password_hash: string }
       | undefined;
     if (!row || !verifyPassword(password, row.password_hash)) {

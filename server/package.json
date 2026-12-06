@@ -9,6 +9,7 @@
     "start": "node --disable-warning=ExperimentalWarning dist/index.js",
     "build": "tsc -p tsconfig.json",
     "test": "vitest run",
+    "test:postgres": "npm run build && node tests/postgres-restart.mjs",
     "test:watch": "vitest"
   },
   "engines": {
@@ -17,16 +18,20 @@
   "dependencies": {
     "@google/genai": "^2.27.0",
     "express": "^5.1.0",
+    "pg": "^8.23.1",
     "qrcode": "^1.5.4",
+    "synckit": "^0.12.3",
     "ws": "^8.18.3",
     "zod": "^4.1.5"
   },
   "devDependencies": {
     "@types/express": "^5.0.3",
     "@types/node": "^24.3.1",
+    "@types/pg": "^8.23.1",
     "@types/qrcode": "^1.5.6",
     "@types/supertest": "^6.0.3",
     "@types/ws": "^8.18.1",
+    "embedded-postgres": "^19.0.0-beta.20",
     "supertest": "^7.1.4",
     "tsx": "^4.20.5",
     "typescript": "^5.9.2",

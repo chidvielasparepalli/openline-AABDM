@@ -12,9 +12,10 @@ description: Every call state and every event the phone reports.
 | `ringing` | Incoming call is ringing on the phone. |
 | `active` | Connected. Audio flows. |
 | `held` | On hold. |
+| `disconnecting` | Android is ending the call. |
 | `ended` | Finished normally (either side hung up). |
 | `rejected` | Incoming call declined. |
-| `failed` | Couldn't be placed or a command failed (see the event's `reason`). |
+| `failed` | The phone reported a call failure. |
 
 `ended`, `rejected` and `failed` are final. A call that has been `active` has `answeredAt`; a
 finished call has `endedAt`.
@@ -38,11 +39,12 @@ Sent as webhooks and listed by `GET /v1/calls/{id}/events`.
 | `call.active` | `active` | Answered. |
 | `call.audio_processing` | `active` | Answered and routed to the gateway (phone silent). |
 | `call.holding` | `held` | Put on hold. |
-| `call.disconnecting`, `call.disconnected` | `ended` | Call ended. `payload.disconnectCause` has Android's cause code. |
+| `call.disconnecting` | `disconnecting` | Android is ending the call. |
+| `call.disconnected` | `ended` | Call ended. `payload.disconnectCause` has Android's cause code. |
 | `call.rejected` | `rejected` | Incoming call declined. |
-| `call.failed` | `failed` | A command failed; `payload.reason` says why. |
+| `call.failed` | `failed` | The phone reported a call failure, for example a rejected dial request. |
 
-The phone also sends `command.ack` and `command.completed` for commands; these don't change the
-call and aren't sent to webhooks.
+The event history also records command acknowledgements, completions and failures.
+A `command.failed` entry includes the command ID, action and reason. The call keeps its last reported state.
 
 Each event's `payload` usually carries `number`, `direction` and `state` as the phone sees them.

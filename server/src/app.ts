@@ -160,6 +160,21 @@ export function createApp(deps: AppDependencies) {
 
   app.use("/v1", deps.auth.middleware());
 
+  app.get("/v1/call-updates", (request, response) => {
+    response.set({ "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
+    const notify = () => {
+      if (!deps.auth.isAuthorized(request)) { response.end(); return; }
+      response.write("data: refresh\n\n");
+    };
+    deps.events.listeners.add(notify);
+    notify();
+    const heartbeat = setInterval(() => response.write(": ping\n\n"), 20_000);
+    response.on("close", () => {
+      clearInterval(heartbeat);
+      deps.events.listeners.delete(notify);
+    });
+  });
+
   app.post("/v1/auth/password", (request, response) => {
     const parsed = changePasswordSchema.safeParse(request.body);
     if (!parsed.success) return validationError(response, parsed.error.issues);

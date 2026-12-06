@@ -4,6 +4,7 @@ export const CALL_STATES = [
   "ringing",
   "active",
   "held",
+  "disconnecting",
   "ended",
   "rejected",
   "failed",
@@ -100,6 +101,7 @@ export type DeviceEventName =
   | "call.rejected"
   | "call.failed"
   | "command.completed"
+  | "command.failed"
   | "command.ack";
 
 export interface DeviceEvent {
