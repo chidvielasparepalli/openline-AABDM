@@ -253,6 +253,11 @@
   </nav>
   <a class="phone-status" id="phoneStatus" href="#/connection" style="text-decoration:none"><span class="dot"></span><span>Checking phone…</span></a>
 </div></header>
+<div class="panel" id="incomingBanner" role="status" hidden>
+  <span id="incomingCaller"></span>
+  <button class="btn solid" id="incomingAnswer">Answer</button>
+  <button class="btn" id="incomingReject">Reject</button>
+</div>
 
 <!-- Home ------------------------------------------------------------------------------------->
 <main class="page" data-page="home" hidden>
@@ -554,8 +559,9 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const RATE = 16000, FRAME = 320; // 20 ms
-const LIVE = ["queued", "dialing", "ringing", "active", "held"];
+const LIVE = ["queued", "dialing", "ringing", "active", "held", "disconnecting"];
 const STATE_TEXT = {
+  disconnecting: "Ending call…",
   queued: "Calling…", dialing: "Calling…", ringing: "Ringing", active: "On call", held: "On hold",
   ended: "Call ended", rejected: "Declined", failed: "Call failed",
 };
@@ -571,6 +577,7 @@ let agentInfo = null;
 let agentConfig = null;
 let audio = null;
 let signedIn = false;
+let callUpdates;
 const activeSince = new Map();
 const audioDismissed = new Set();
 
@@ -603,6 +610,7 @@ async function boot() {
 
 function showAuth() {
   signedIn = false;
+  callUpdates?.close();
   if (audio) stopAudio();
   $("appView").hidden = true;
   $("authView").hidden = false;
@@ -641,6 +649,12 @@ $("authForm").onsubmit = async (event) => {
 
 async function showApp() {
   signedIn = true;
+  callUpdates?.close();
+  callUpdates = new EventSource("/v1/call-updates");
+  callUpdates.onmessage = () => {
+    lastEventsFor = null;
+    refresh();
+  };
   $("authView").hidden = true;
   $("appView").hidden = false;
   server = await api("/v1/server").catch(() => ({}));
@@ -706,7 +720,19 @@ async function refresh() {
   try {
     devices = (await api("/v1/devices")).devices;
     renderPhoneStatus();
-    if (route === "playground") await refreshPlayground();
+    const callList = await api("/v1/calls?limit=25");
+    const incoming = callList.calls.find((call) => call.direction === "incoming" && call.state === "ringing");
+    $("incomingBanner").hidden = !incoming || (route === "playground" && selectedId === incoming.id);
+    if (incoming) {
+      $("incomingCaller").textContent = `Incoming call from ${formatNumber(incoming.remoteNumber)}`;
+      $("incomingAnswer").onclick = () => {
+        selectedId = incoming.id;
+        location.hash = "/playground";
+        action("answer", {}, incoming.id);
+      };
+      $("incomingReject").onclick = () => action("reject", {}, incoming.id);
+    }
+    if (route === "playground") await refreshPlayground(callList);
     if (route === "connection") { renderDevices(); renderServerInfo(); checkPairingDone(); }
     if (route === "home") renderChecklist();
   } catch (error) {
@@ -799,9 +825,9 @@ function wireCopy() {
 
 // ---- Playground ----------------------------------------------------------------------------
 
-async function refreshPlayground() {
-  const [callList, config, msgList] = await Promise.all([
-    api("/v1/calls?limit=25"), api("/v1/agent"), api("/v1/agent/messages?limit=50"),
+async function refreshPlayground(callList) {
+  const [config, msgList] = await Promise.all([
+    api("/v1/agent"), api("/v1/agent/messages?limit=50"),
   ]);
   calls = callList.calls;
   const live = calls.find((c) => LIVE.includes(c.state));
@@ -852,6 +878,7 @@ function renderDialCurl() {
 function renderLine() {
   const call = calls.find((c) => c.id === selectedId);
   const live = call && LIVE.includes(call.state);
+  if (audio && !calls.some((entry) => entry.id === audio.callId && LIVE.includes(entry.state))) stopAudio("Off.");
   $("idle").hidden = !!live;
   $("active").hidden = !call; // an ended call stays shown below the dial pad with its transcript and events
   if (!call) {
@@ -874,9 +901,15 @@ function renderLine() {
     reject: call.state === "ringing" && call.direction === "incoming",
     hold: call.state === "active",
     unhold: call.state === "held",
-    hangup: live,
+    hangup: live && call.state !== "disconnecting",
   };
-  document.querySelectorAll("[data-action]").forEach((b) => (b.hidden = !can[b.dataset.action]));
+  const online = devices.some((device) => device.id === call.deviceId && device.connected);
+  if (live && !online) $("lineState").textContent += " · Phone offline, showing last known state";
+  document.querySelectorAll("[data-action]").forEach((b) => {
+    b.hidden = !can[b.dataset.action];
+    b.disabled = !online;
+    b.dataset.callId = call.id;
+  });
   $("keypadToggle").hidden = call.state !== "active";
   $("idleHint").hidden = true;
 
@@ -896,7 +929,7 @@ async function loadEvents(call) {
   lastEventsFor = key;
   const { events } = await api(`/v1/calls/${encodeURIComponent(call.id)}/events`).catch(() => ({ events: [] }));
   $("callEvents").textContent = events.length
-    ? events.map((e) => `${new Date(e.receivedAt).toLocaleTimeString()}  ${e.event}`).join("\n")
+    ? events.map((e) => `${new Date(e.receivedAt).toLocaleTimeString()}  ${e.event} ${e.payload.reason || ""}`.trim()).join("\n")
     : "No events yet.";
 }
 
@@ -927,13 +960,28 @@ $("dialForm").onsubmit = async (event) => {
   }
 };
 
-document.querySelectorAll("[data-action]").forEach((b) => (b.onclick = () => action(b.dataset.action)));
+document.querySelectorAll("[data-action]").forEach((b) => (b.onclick = () => action(b.dataset.action, {}, b.dataset.callId)));
 
-async function action(name, body = {}) {
-  if (!selectedId) return;
+async function action(name, body = {}, callId = selectedId) {
+  if (!callId) return;
   try {
-    await api(`/v1/calls/${encodeURIComponent(selectedId)}/${name}`, { method: "POST", body: JSON.stringify(body) });
-    setTimeout(refresh, 300);
+    const path = `/v1/calls/${encodeURIComponent(callId)}`;
+    const { command } = await api(`${path}/${name}`, { method: "POST", body: JSON.stringify(body) });
+    const expected = { answer: ["active"], reject: ["ended", "rejected"], hangup: ["ended", "rejected"], hold: ["held"], unhold: ["active"] };
+    for (let attempt = 0; attempt < 8; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 750));
+      const { events } = await api(`${path}/events`);
+      const result = events.find((event) => event.payload.commandId === command.commandId);
+      if (result?.event === "command.failed" || result?.event === "call.failed") {
+        toast(`Phone could not ${name}: ${result.payload.reason || "command failed"}`);
+        return;
+      }
+      if (expected[name]) {
+        const { call } = await api(path);
+        if (expected[name].includes(call.state)) return;
+      } else if (result?.event === "command.completed") return;
+    }
+    toast(`Phone has not confirmed ${name}. Check the current call state.`);
   } catch (error) {
     toast(error.message);
   }
@@ -1323,17 +1371,21 @@ $("audioToggle").onclick = () => {
 $("micToggle").onclick = () => {
   if (!audio) return;
   audio.micOn = !audio.micOn;
+  if (audio.micOn) mutedCalls.delete(audio.callId);
+  else mutedCalls.add(audio.callId);
   $("micToggle").textContent = audio.micOn ? "Mute" : "Unmute";
 };
 
+const mutedCalls = new Set();
 async function startAudio(callId, listen = false) {
   if (audio) stopAudio();
-  const state = { callId, listen, micOn: true, playHead: 0, heads: { 1: 0, 2: 0 }, queued: { 1: [], 2: [] } };
+  const state = { callId, listen, micOn: !mutedCalls.has(callId), playHead: 0, heads: { 1: 0, 2: 0 }, queued: { 1: [], 2: [] } };
   audio = state;
   setAudioState("Connecting…");
   try {
     state.ctx = new AudioContext({ sampleRate: RATE });
     await state.ctx.resume();
+    if (audio !== state) return closeAudio(state);
     if (listen) return startListening(state);
     await state.ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([workletSource], { type: "text/javascript" })));
     state.stream = await navigator.mediaDevices.getUserMedia({
@@ -1365,9 +1417,13 @@ async function startAudio(callId, listen = false) {
     };
     state.ws.onclose = () => { if (audio === state) stopAudio("Off."); };
     $("micToggle").disabled = false;
+    $("micToggle").textContent = state.micOn ? "Mute" : "Unmute";
     $("audioToggle").textContent = "Stop laptop audio";
   } catch (error) {
-    stopAudio(`Couldn't start: ${error.message}`);
+    if (audio === state) {
+      audioDismissed.add(callId);
+      stopAudio(`Couldn't start: ${error.message}`);
+    }
   }
 }
 

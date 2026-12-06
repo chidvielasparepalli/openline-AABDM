@@ -8,6 +8,9 @@ if (!apiKey) {
 
 const port = parsePort(process.env.PORT ?? "8787");
 const host = process.env.HOST ?? "0.0.0.0";
+if (process.env.RENDER && !process.env.DATABASE_URL) {
+  throw new Error("DATABASE_URL is required on Render for persistent gateway storage");
+}
 const gateway = createGatewayServer({
   apiKey,
   webhookSecret: process.env.WEBHOOK_SECRET,
@@ -16,6 +19,7 @@ const gateway = createGatewayServer({
   agentModel: process.env.GEMINI_LIVE_MODEL,
   agentOwnerName: process.env.AGENT_OWNER_NAME,
   dataDir: process.env.DATA_DIR ?? "data",
+  databaseUrl: process.env.DATABASE_URL,
   publicUrl: process.env.PUBLIC_URL,
   docsUrl: process.env.DOCS_URL,
 });

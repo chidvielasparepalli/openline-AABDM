@@ -117,7 +117,7 @@ export class AgentManager {
    */
   onCallEvent(call: CallRecord, event: DeviceEventName, streamed = false): void {
     if (
-      event === "call.ringing" &&
+      (event === "call.ringing" || event === "call.simulated_ringing") &&
       !streamed &&
       call.direction === "incoming" &&
       this.settings.autoAnswer &&
@@ -125,7 +125,7 @@ export class AgentManager {
       !this.requested.has(call.id)
     ) {
       this.requested.add(call.id);
-      setTimeout(() => this.command(call, "answer"), 1_000); // let the phone settle before answering
+      this.command(call, "answer");
     }
     if (call.state === "active" && this.requested.has(call.id)) this.startAgent(call);
     if (!LIVE_STATES.has(call.state)) this.release(call.id);
@@ -155,14 +155,14 @@ export class AgentManager {
   private saveMessage(message: AgentMessage): void {
     console.log(`message for ${this.settings.ownerName}:`, JSON.stringify(message));
     this.options.db
-      .prepare("INSERT OR REPLACE INTO messages (call_id, body, taken_at) VALUES (?, ?, ?)")
+      .prepare("INSERT INTO messages (call_id, body, taken_at) VALUES (?, ?, ?) ON CONFLICT (call_id) DO UPDATE SET body = excluded.body, taken_at = excluded.taken_at")
       .run(message.callId, JSON.stringify(message), message.takenAt);
   }
 
   private saveTranscript(callId: string, lines: TranscriptLine[]): void {
     if (!lines.length) return;
     this.options.db
-      .prepare("INSERT OR REPLACE INTO transcripts (call_id, lines, updated_at) VALUES (?, ?, ?)")
+      .prepare("INSERT INTO transcripts (call_id, lines, updated_at) VALUES (?, ?, ?) ON CONFLICT (call_id) DO UPDATE SET lines = excluded.lines, updated_at = excluded.updated_at")
       .run(callId, JSON.stringify(lines), new Date().toISOString());
   }
 

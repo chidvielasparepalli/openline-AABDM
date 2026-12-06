@@ -9,9 +9,10 @@ import java.util.UUID
 import java.util.concurrent.CopyOnWriteArraySet
 
 object CallRegistry {
+    const val EXTRA_CALL_ID = "com.httpgateway.dialer.CALL_ID"
     data class Entry(val callId: String, val call: Call)
 
-    private data class PendingOutgoing(val callId: String, val number: String)
+    private data class PendingOutgoing(val callId: String, val number: String, var disconnect: Boolean = false)
 
     fun interface Listener {
         fun onCallsChanged()
@@ -40,15 +41,19 @@ object CallRegistry {
 
         val number = normalize(call.details.handle?.schemeSpecificPart.orEmpty())
         val direction = call.details.callDirection
-        val reserved = if (direction == Call.Details.DIRECTION_OUTGOING) {
-            claimOutgoing(number)
+        val explicitId = call.details.intentExtras?.getString(EXTRA_CALL_ID)
+        val reserved = if (direction != Call.Details.DIRECTION_INCOMING) {
+            pendingOutgoing.firstOrNull { it.callId == explicitId }
+                ?: pendingOutgoing.firstOrNull { direction == Call.Details.DIRECTION_OUTGOING && numbersEquivalent(it.number, number) }
         } else {
             null
         }
-        val callId = reserved ?: "call_${UUID.randomUUID()}"
+        if (reserved != null) pendingOutgoing.remove(reserved)
+        val callId = reserved?.callId ?: "call_${UUID.randomUUID()}"
 
         callsById[callId] = call
         idsByCall[call] = callId
+        if (reserved?.disconnect == true) call.disconnect()
         notifyListeners()
         return Entry(callId, call)
     }
@@ -103,14 +108,15 @@ object CallRegistry {
 
     fun notifyChanged() = notifyListeners()
 
-    private fun claimOutgoing(number: String): String? {
-        if (pendingOutgoing.isEmpty()) return null
-
-        val match = pendingOutgoing.firstOrNull { numbersEquivalent(it.number, number) }
-            ?: pendingOutgoing.firstOrNull()
-            ?: return null
-        pendingOutgoing.remove(match)
-        return match.callId
+    @Synchronized
+    fun disconnect(callId: String): Boolean {
+        val call = callsById[callId]
+        if (call != null) call.disconnect()
+        else {
+            val pending = pendingOutgoing.firstOrNull { it.callId == callId } ?: return false
+            pending.disconnect = true
+        }
+        return true
     }
 
     private fun notifyListeners() {

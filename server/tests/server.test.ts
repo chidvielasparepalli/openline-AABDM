@@ -152,6 +152,14 @@ describe("gateway REST API", () => {
     expect(call.body.call).toMatchObject({ state: "ringing", direction: "incoming" });
     expect(dispatcher.deliveries).toHaveLength(1);
     expect(dispatcher.deliveries[0]?.payload.event).toBe("call.ringing");
+    for (const name of ["call.failed", "command.failed"]) {
+      await request(gateway.httpServer)
+        .post("/v1/devices/phone-1/events")
+        .set("x-device-token", token)
+        .send({ ...event, event: name, eventId: name, payload: { action: "hangup", reason: "call_not_found" } })
+        .expect(202);
+      expect(gateway.state.getCall(event.callId)?.state).toBe("ringing");
+    }
   });
 });
 

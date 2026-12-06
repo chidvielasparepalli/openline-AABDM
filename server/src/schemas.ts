@@ -57,6 +57,7 @@ export const deviceEventSchema = z.object({
     "call.rejected",
     "call.failed",
     "command.completed",
+    "command.failed",
     "command.ack",
   ]),
   timestamp: z.string().datetime({ offset: true }),

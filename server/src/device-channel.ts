@@ -82,6 +82,7 @@ export class DeviceWebSocketHub implements DeviceCommandChannel {
       });
 
       socket.on("message", async (raw) => {
+        if (this.sockets.get(deviceId) !== socket) return;
         this.state.touchDevice(deviceId);
         let decoded: unknown;
         try {

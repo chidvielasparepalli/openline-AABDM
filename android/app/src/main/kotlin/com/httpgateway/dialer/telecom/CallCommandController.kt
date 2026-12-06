@@ -51,10 +51,8 @@ class CallCommandController(context: Context) {
                 throw error
             }
         }
-        CommandAction.HANGUP -> withCall(command.callId) {
-            it.disconnect()
-            Result(true)
-        }
+        CommandAction.HANGUP -> if (CallRegistry.disconnect(command.callId)) Result(true)
+            else Result(false, "call_not_found")
         CommandAction.HOLD -> withCall(command.callId) {
             it.hold()
             Result(true)
@@ -79,7 +77,11 @@ class CallCommandController(context: Context) {
 
         CallRegistry.reserveOutgoing(callId, number)
         return try {
-            telecomManager.placeCall(Uri.fromParts("tel", number, null), Bundle())
+            val outgoingExtras = Bundle().apply { putString(CallRegistry.EXTRA_CALL_ID, callId) }
+            val extras = Bundle().apply {
+                putBundle(TelecomManager.EXTRA_OUTGOING_CALL_EXTRAS, outgoingExtras)
+            }
+            telecomManager.placeCall(Uri.fromParts("tel", number, null), extras)
             Result(true)
         } catch (e: Exception) {
             CallRegistry.cancelOutgoingReservation(callId)
